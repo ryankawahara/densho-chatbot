@@ -57,6 +57,7 @@ export interface TranscriptData {
 export interface EnrichedDenshoItem extends DenshoItem {
   narrator?: string;
   narratorInfo?: NarratorInfo; // Rich narrator biographical info
+  allNarratorBios?: Array<{name: string; bio: string}>; // For multi-narrator interviews
   videoUrl?: string;
   duration?: string;
   transcriptText?: string; // Actual transcript content
@@ -866,16 +867,47 @@ export async function searchDensho(query: string): Promise<EnrichedDenshoItem[]>
       // Combine narrator names for multi-narrator interviews
       const narrator = narratorCreators.map((c: DenshoCreator) => c.namepart).join(', ');
       
-      if (narratorCreators.length > 1) {
-        console.log(`  Multi-narrator interview: ${narrator}`);
+      // Debug logging for narrator detection
+      console.log(`  Narrator creators found: ${narratorCreators.length}`);
+      if (narratorCreators.length > 0) {
+        console.log(`    Names: ${narratorCreators.map((c: DenshoCreator) => c.namepart).join(', ')}`);
+        console.log(`    IDs: ${narratorCreators.map((c: DenshoCreator) => c.oh_id || 'no-id').join(', ')}`);
       }
       
-      // Fetch narrator biographical info from first narrator with oh_id
-      // (In future could fetch all narrators' bios)
+      if (narratorCreators.length > 1) {
+        console.log(`  ** MULTI-NARRATOR INTERVIEW DETECTED: ${narrator}`);
+      }
+      
+      // Fetch narrator biographical info for ALL narrators
       let narratorInfo: NarratorInfo | null = null;
-      const narratorWithId = narratorCreators.find((c: DenshoCreator) => c.oh_id);
-      if (narratorWithId?.oh_id) {
-        narratorInfo = await fetchNarratorInfo(narratorWithId.oh_id);
+      let allNarratorBios: Array<{name: string; bio: string}> | null = null;
+      
+      if (narratorCreators.length > 1) {
+        // Multi-narrator interview - fetch bios for all
+        const biosPromises = narratorCreators
+          .filter((c: DenshoCreator) => c.oh_id)
+          .map(async (c: DenshoCreator) => {
+            const info = await fetchNarratorInfo(c.oh_id!);
+            return info ? { name: c.namepart, bio: info.bio } : null;
+          });
+        const bios = await Promise.all(biosPromises);
+        allNarratorBios = bios.filter((b): b is {name: string; bio: string} => b !== null);
+        
+        // Use first narrator's info as primary
+        if (allNarratorBios.length > 0) {
+          narratorInfo = { 
+            id: '', 
+            displayName: allNarratorBios[0].name, 
+            bio: allNarratorBios[0].bio 
+          };
+        }
+        console.log(`    Fetched ${allNarratorBios.length} narrator bios`);
+      } else {
+        // Single narrator - fetch their bio
+        const narratorWithId = narratorCreators.find((c: DenshoCreator) => c.oh_id);
+        if (narratorWithId?.oh_id) {
+          narratorInfo = await fetchNarratorInfo(narratorWithId.oh_id);
+        }
       }
       
       // Get video URL
@@ -888,6 +920,7 @@ export async function searchDensho(query: string): Promise<EnrichedDenshoItem[]>
         ...details,
         narrator,
         narratorInfo: narratorInfo || undefined,
+        allNarratorBios: allNarratorBios || undefined, // Array for multi-narrator interviews
         videoUrl,
         thumbnailUrl,
         duration: details.extent,

@@ -934,12 +934,50 @@ You might try asking about specific aspects like:
       const relevanceExplanationsMap = new Map<number, string[]>(); // Map original source index to array of relevance explanations
       const narratorSummariesMap = new Map<number, string>(); // Map original source index to narrator summary
       
-      // Store matched interviewer questions and full answers for each source (from Q&A matching stage)
+      // Helper to check if an answer is substantive enough to display as a quote
+      const isSubstantiveAnswer = (answer: string): boolean => {
+        if (!answer) return false;
+        const trimmed = answer.trim();
+        
+        // Minimum length check (at least 20 characters)
+        if (trimmed.length < 20) return false;
+        
+        // Word count check (at least 5 words)
+        const words = trimmed.split(/\s+/).filter(w => w.length > 0);
+        if (words.length < 5) return false;
+        
+        // Filter out trivial responses (simple affirmations, clarifications, etc.)
+        const trivialPatterns = [
+          /^(yes|no|yeah|yep|nope|uh-huh|mm-hmm|right|okay|ok|pardon me|excuse me|huh|what|sure|maybe|i see|i think so|i guess|i don't know|i'm not sure)\.?$/i,
+          /^(pardon|pardon me)\??$/i,
+          /^(that's right|that's correct|exactly|correct|absolutely)\.?$/i,
+        ];
+        
+        for (const pattern of trivialPatterns) {
+          if (pattern.test(trimmed)) return false;
+        }
+        
+        return true;
+      };
+      
+      // Store matched interviewer questions, full answers, and speaker names for each source (from Q&A matching stage)
+      // Filter out trivial/short answers that aren't meaningful as standalone quotes
       const matchedQuestionsMap = new Map<number, string[]>();
       const matchedFullAnswersMap = new Map<number, string[]>(); // Full answers for "see more" feature
+      const matchedSpeakersMap = new Map<number, string[]>(); // Speaker names for multi-narrator interviews
       for (const [sourceIdx, matches] of matchedAnswersMap) {
-        matchedQuestionsMap.set(sourceIdx, matches.map(m => m.matchedQuestion));
-        matchedFullAnswersMap.set(sourceIdx, matches.map(m => m.answer));
+        // Filter to only substantive answers
+        const substantiveMatches = matches.filter(m => isSubstantiveAnswer(m.answer));
+        
+        if (substantiveMatches.length > 0) {
+          matchedQuestionsMap.set(sourceIdx, substantiveMatches.map(m => m.matchedQuestion));
+          matchedFullAnswersMap.set(sourceIdx, substantiveMatches.map(m => m.answer));
+          matchedSpeakersMap.set(sourceIdx, substantiveMatches.map(m => m.answerSpeakerFullName || ''));
+          
+          if (substantiveMatches.length < matches.length) {
+            console.log(`  Filtered ${matches.length - substantiveMatches.length} trivial answers from source ${sourceIdx + 1}`);
+          }
+        }
       }
       
       // Helper to check if a quote appears in a transcript (stricter validation)
@@ -1203,6 +1241,27 @@ You might try asking about specific aspects like:
         const explanations = relevanceExplanationsMap.get(idx) || [];
         const matchedQuestions = matchedQuestionsMap.get(idx) || [];
         const matchedFullAnswers = matchedFullAnswersMap.get(idx) || [];
+        const matchedSpeakers = matchedSpeakersMap.get(idx) || [];
+        
+        // For multi-narrator interviews, get all narrator bios from the source
+        // (these are fetched in densho.ts when enriching results)
+        const source = s as any;
+        const allNarratorBios = source.allNarratorBios || null;
+        const isMultiNarrator = allNarratorBios && allNarratorBios.length > 1;
+        
+        // Debug: log narrator info for all sources
+        console.log(`  Source ${idx + 1} narrator: ${source.narrator}`);
+        console.log(`    allNarratorBios present: ${!!source.allNarratorBios}`);
+        if (source.allNarratorBios) {
+          console.log(`    allNarratorBios: ${JSON.stringify(source.allNarratorBios.map((b: any) => b.name))}`);
+        }
+        
+        if (isMultiNarrator) {
+          console.log(`  ** Multi-narrator interview detected: ${source.narrator}`);
+          console.log(`    Bios available: ${allNarratorBios.map((b: any) => b.name).join(', ')}`);
+          console.log(`    Speakers for quotes: ${matchedSpeakers.join(', ')}`);
+        }
+        
         return {
           source: s,
           idx,
@@ -1216,7 +1275,9 @@ You might try asking about specific aspects like:
           relevanceExplanation: explanations.length > 0 ? explanations[0] : null,
           relevanceExplanations: explanations.length > 0 ? explanations : null, // NEW: array of all explanations
           matchedQuestions: matchedQuestions.length > 0 ? matchedQuestions : null, // NEW: interviewer questions that matched
+          quoteSpeakers: matchedSpeakers.filter(s => s).length > 0 ? matchedSpeakers : null, // Speaker names for each quote
           narratorBio: narratorInfo?.bio || null,
+          allNarratorBios: allNarratorBios, // Array of {name, bio} for multi-narrator interviews
           narratorSummary: narratorSummariesMap.get(idx) || null
         };
       });
@@ -1227,7 +1288,7 @@ You might try asking about specific aspects like:
       res.json({
         message: displayMessage,
         conversationId: convId,
-        sources: sourcesWithMeta.map(({ source: s, relevanceScore, relevanceReason, extractedQuote, extractedQuotes, matchedFullAnswers, relevanceExplanation, relevanceExplanations, matchedQuestions, narratorBio, narratorSummary }) => ({
+        sources: sourcesWithMeta.map(({ source: s, relevanceScore, relevanceReason, extractedQuote, extractedQuotes, matchedFullAnswers, relevanceExplanation, relevanceExplanations, matchedQuestions, quoteSpeakers, narratorBio, allNarratorBios, narratorSummary }) => ({
           id: s.id,
           title: s.title,
           description: s.description,
@@ -1235,6 +1296,7 @@ You might try asking about specific aspects like:
           narrator: s.narrator,
           narratorBio,
           narratorSummary,
+          allNarratorBios, // Array of {name, bio} for multi-narrator interviews
           videoUrl: s.videoUrl,
           duration: s.duration,
           thumbnailUrl: s.thumbnailUrl || s.links?.img || s.links?.thumb,
@@ -1243,6 +1305,7 @@ You might try asking about specific aspects like:
           extractedQuotes, // All AI-extracted relevant quotes
           matchedQuestions, // Interviewer questions that led to these quotes
           matchedFullAnswers, // Full answers from Q&A matching for "see more" feature
+          quoteSpeakers, // Speaker names for each quote (multi-narrator interviews)
           relevanceScore, // 1-10 relevance score  
           relevanceReason, // Brief reason from Stage 1 scoring
           relevanceExplanation, // Detailed explanation (first one, for backwards compatibility)

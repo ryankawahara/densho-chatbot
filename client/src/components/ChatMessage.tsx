@@ -12,6 +12,7 @@ interface Source {
   narrator?: string;
   narratorBio?: string | null; // Raw bio from API
   narratorSummary?: string | null; // AI-generated brief intro about the narrator
+  allNarratorBios?: Array<{name: string; bio: string}> | null; // For multi-narrator interviews
   videoUrl?: string;
   duration?: string;
   thumbnailUrl?: string;
@@ -20,6 +21,7 @@ interface Source {
   extractedQuotes?: string[] | null; // All AI-extracted relevant quotes
   matchedQuestions?: string[] | null; // Interviewer questions that led to these quotes
   matchedFullAnswers?: string[] | null; // Full answers for "see more" feature
+  quoteSpeakers?: string[] | null; // Speaker names for each quote (multi-narrator interviews)
   relevanceScore?: number; // 1-10 relevance score
   relevanceReason?: string | null; // Brief reason from Stage 1 scoring
   relevanceExplanation?: string | null; // Detailed explanation (first one)
@@ -80,12 +82,14 @@ function QuoteItem({
   interviewerQuestion, 
   fullAnswer,
   relevanceExplanation,
+  speakerName,
   isFirst 
 }: { 
   quote: string; 
   interviewerQuestion?: string;
   fullAnswer?: string;
   relevanceExplanation?: string;
+  speakerName?: string; // For multi-narrator interviews
   isFirst: boolean;
 }) {
   const [showQuestion, setShowQuestion] = useState(false);
@@ -98,6 +102,10 @@ function QuoteItem({
     <div className={cn("flex items-start gap-3", !isFirst && "mt-4 pt-4 border-t border-accent/10")}>
       <Quote className="w-5 h-5 text-accent shrink-0 mt-1" />
       <div className="flex-1">
+        {/* Show speaker name for multi-narrator interviews */}
+        {speakerName && (
+          <p className="text-xs font-semibold text-accent/80 mb-1">{speakerName}:</p>
+        )}
         <AnimatePresence mode="wait">
           {showFullAnswer && fullAnswer ? (
             <motion.blockquote
@@ -185,9 +193,13 @@ function TranscriptCard({ source }: { source: Source }) {
   const relevanceExplanations = source.relevanceExplanations || (source.relevanceExplanation ? [source.relevanceExplanation] : []);
   const matchedQuestions = source.matchedQuestions || [];
   const matchedFullAnswers = source.matchedFullAnswers || [];
+  const quoteSpeakers = source.quoteSpeakers || [];
   const hasQuotes = quotes.length > 0;
   const hasRelevanceExplanation = relevanceExplanations.length > 0;
-  const hasBio = !!source.narratorBio;
+  
+  // Handle multi-narrator bios
+  const isMultiNarrator = source.allNarratorBios && source.allNarratorBios.length > 1;
+  const hasBio = !!source.narratorBio || isMultiNarrator;
   
   // Helper to get first N sentences from text
   const getFirstSentences = (text: string, count: number): string => {
@@ -196,10 +208,17 @@ function TranscriptCard({ source }: { source: Source }) {
     return sentences.slice(0, count).join(' ').trim();
   };
   
-  // Get first 2 sentences for truncated view
-  const truncatedBio = hasBio ? getFirstSentences(source.narratorBio!, 2) : '';
-  // Check if bio has more than 2 sentences
-  const bioNeedsTruncation = hasBio && truncatedBio !== source.narratorBio;
+  // Get first 2 sentences for truncated view (single narrator)
+  const truncatedBio = source.narratorBio ? getFirstSentences(source.narratorBio, 2) : '';
+  // For multi-narrator, create combined truncated view (2 sentences from each)
+  const multiTruncatedBio = isMultiNarrator 
+    ? source.allNarratorBios!.map(nb => `**${nb.name}**: ${getFirstSentences(nb.bio, 2)}`).join(' • ')
+    : '';
+  
+  // Check if bio needs truncation
+  const bioNeedsTruncation = isMultiNarrator 
+    ? true  // Multi-narrator always has more to show
+    : (source.narratorBio && truncatedBio !== source.narratorBio);
   const relevanceBadge = getRelevanceBadge(source.relevanceScore);
 
   return (
@@ -230,6 +249,7 @@ function TranscriptCard({ source }: { source: Source }) {
               interviewerQuestion={matchedQuestions[quoteIndex]}
               fullAnswer={matchedFullAnswers[quoteIndex]}
               relevanceExplanation={relevanceExplanations[quoteIndex]}
+              speakerName={isMultiNarrator && quoteSpeakers[quoteIndex] ? quoteSpeakers[quoteIndex] : undefined}
               isFirst={quoteIndex === 0}
             />
           ))}
@@ -243,25 +263,51 @@ function TranscriptCard({ source }: { source: Source }) {
               <div className="mt-1">
                 <AnimatePresence mode="wait">
                   {showFullBio || !bioNeedsTruncation ? (
-                    <motion.p
+                    // Full bio view
+                    <motion.div
                       key="full"
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0 }}
                       className="text-xs text-muted-foreground"
                     >
-                      {source.narratorBio}
-                    </motion.p>
+                      {isMultiNarrator ? (
+                        // Multi-narrator: show each bio in sequence
+                        <div className="space-y-3">
+                          {source.allNarratorBios!.map((nb, i) => (
+                            <div key={i}>
+                              <p className="font-semibold text-foreground/80 mb-1">{nb.name}</p>
+                              <p>{nb.bio}</p>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p>{source.narratorBio}</p>
+                      )}
+                    </motion.div>
                   ) : (
-                    <motion.p
+                    // Truncated bio view
+                    <motion.div
                       key="truncated"
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0 }}
                       className="text-xs text-muted-foreground"
                     >
-                      {truncatedBio}
-                    </motion.p>
+                      {isMultiNarrator ? (
+                        // Multi-narrator truncated: first 2 sentences of each, side by side
+                        <div className="flex flex-wrap gap-x-4 gap-y-2">
+                          {source.allNarratorBios!.map((nb, i) => (
+                            <div key={i} className="flex-1 min-w-[200px]">
+                              <span className="font-semibold text-foreground/80">{nb.name}: </span>
+                              <span>{getFirstSentences(nb.bio, 2)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p>{truncatedBio}</p>
+                      )}
+                    </motion.div>
                   )}
                 </AnimatePresence>
                 {bioNeedsTruncation && (

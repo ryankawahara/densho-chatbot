@@ -63,6 +63,7 @@ export const api = {
             narrator: z.string().optional(),
             narratorBio: z.string().nullable().optional(), // Brief bio about the narrator
             narratorSummary: z.string().nullable().optional(), // AI-generated summary about the narrator
+            allNarratorBios: z.array(z.object({ name: z.string(), bio: z.string() })).nullable().optional(), // For multi-narrator interviews
             videoUrl: z.string().optional(),
             duration: z.string().optional(),
             thumbnailUrl: z.string().optional(),
@@ -71,6 +72,7 @@ export const api = {
             extractedQuotes: z.array(z.string()).nullable().optional(), // All AI-extracted relevant quotes
             matchedQuestions: z.array(z.string()).nullable().optional(), // Interviewer questions that led to these quotes
             matchedFullAnswers: z.array(z.string()).nullable().optional(), // Full answers for "see more" feature
+            quoteSpeakers: z.array(z.string()).nullable().optional(), // Speaker names for each quote (multi-narrator)
             relevanceScore: z.number().optional(), // 1-10 relevance score from Stage 1
             relevanceReason: z.string().nullable().optional(), // Brief reason from Stage 1 scoring
             relevanceExplanation: z.string().nullable().optional(), // Detailed explanation (first one, backwards compat)
