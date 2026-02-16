@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRoute } from "wouter";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatInput } from "@/components/ChatInput";
@@ -8,6 +8,28 @@ import { Loader2, Menu } from "lucide-react";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 
+interface Source {
+  id: string;
+  title: string;
+  description?: string;
+  url?: string;
+  narrator?: string;
+  narratorBio?: string | null; // Raw bio from API
+  narratorSummary?: string | null; // AI-generated brief intro about the narrator
+  videoUrl?: string;
+  duration?: string;
+  thumbnailUrl?: string;
+  transcriptText?: string | null;
+  extractedQuote?: string | null; // AI-extracted relevant quote (first one)
+  extractedQuotes?: string[] | null; // All AI-extracted relevant quotes
+  matchedQuestions?: string[] | null; // Interviewer questions that led to these quotes
+  matchedFullAnswers?: string[] | null; // Full answers for "see more" feature
+  relevanceScore?: number; // 1-10 relevance score
+  relevanceReason?: string | null; // Brief reason from Stage 1 scoring
+  relevanceExplanation?: string | null; // Detailed explanation (first one)
+  relevanceExplanations?: string[] | null; // All relevance explanations
+}
+
 export default function Chat() {
   const [match, params] = useRoute("/chat/:id");
   const id = match ? parseInt(params!.id) : null;
@@ -15,8 +37,22 @@ export default function Chat() {
   const { data, isLoading: isChatLoading, error } = useConversation(id);
   const sendMutation = useSendMessage();
   const bottomRef = useRef<HTMLDivElement>(null);
+  
+  // Store sources by message index to persist them
+  const [sourcesMap, setSourcesMap] = useState<Record<number, Source[]>>({});
 
   const messages = data?.messages || [];
+  
+  // When mutation succeeds, store the sources for the last assistant message
+  useEffect(() => {
+    if (sendMutation.data?.sources && messages.length > 0) {
+      const lastAssistantIndex = messages.length - 1;
+      setSourcesMap(prev => ({
+        ...prev,
+        [lastAssistantIndex]: sendMutation.data!.sources as Source[]
+      }));
+    }
+  }, [sendMutation.data, messages.length]);
 
   // Scroll to bottom on new message
   useEffect(() => {
@@ -92,13 +128,7 @@ export default function Chat() {
                   key={i} 
                   role={msg.role as "user" | "assistant"} 
                   content={msg.content}
-                  sources={
-                    msg.role === "assistant" && i === messages.length - 1 
-                    ? (sendMutation.data?.sources as any) // Optimistically show sources for last message if available from mutation
-                    : undefined 
-                    // Note: In a real app, sources should be persisted in DB message metadata. 
-                    // For now, we only show them fresh from the API response or simplified.
-                  }
+                  sources={msg.role === "assistant" ? sourcesMap[i] : undefined}
                 />
               ))
             )}
