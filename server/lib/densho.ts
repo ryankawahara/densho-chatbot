@@ -64,6 +64,24 @@ export interface EnrichedDenshoItem extends DenshoItem {
   thumbnailUrl?: string; // Best available thumbnail
 }
 
+// Clean up segment markers, copyright notices, and other boilerplate from transcript text
+// This is exported so it can be used in routes.ts for quote cleanup too
+export function cleanTranscriptBoilerplate(text: string): string {
+  if (!text) return text;
+  
+  return text
+    // Remove segment markers like "<Begin Segment 19>" and "<End Segment 19>"
+    .replace(/<Begin Segment \d+>/gi, '')
+    .replace(/<End Segment \d+>/gi, '')
+    // Remove copyright notices (at end of quotes/segments)
+    .replace(/\s*-?\s*Copyright\s*©?\s*&copy;?\s*\d{4}[^.]*\.\s*All Rights Reserved\.?/gi, '')
+    // Remove Densho ID markers
+    .replace(/Densho ID:\s*[a-z0-9-]+/gi, '')
+    // Clean up multiple spaces and trim
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 // Common stop words to filter out
 const STOP_WORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with',
@@ -473,7 +491,7 @@ async function fetchTranscriptForSegment(segmentId: string): Promise<TranscriptD
       .replace(/\s+/g, ' ')
       .trim();
     
-    // Filter out boilerplate
+    // Filter out boilerplate detection patterns (skip entire transcript if it's boilerplate)
     const boilerplatePatterns = [
       /To view this video please enable JavaScript/i,
       /Creative Commons Attribution/i,
@@ -488,9 +506,11 @@ async function fetchTranscriptForSegment(segmentId: string): Promise<TranscriptD
       }
     }
     
+    // Clean up segment markers and copyright notices from transcript text
+    textContent = cleanTranscriptBoilerplate(textContent);
+    
     if (textContent.length > 50) {
       console.log(`  Transcript extracted: ${textContent.length} chars`);
-      console.log(`  Preview: "${textContent.substring(0, 150)}..."`);
       return {
         text: textContent,
         interviewerName,
@@ -840,14 +860,22 @@ export async function searchDensho(query: string): Promise<EnrichedDenshoItem[]>
       const details = await getSegmentDetails(seg.id);
       if (!details) continue;
       
-      // Extract narrator from creators
-      const narratorCreator = details.creators?.find((c: DenshoCreator) => c.role === "narrator");
-      const narrator = narratorCreator?.namepart;
+      // Extract ALL narrators from creators (some interviews have multiple narrators)
+      const narratorCreators = details.creators?.filter((c: DenshoCreator) => c.role === "narrator") || [];
       
-      // Fetch narrator biographical info if oh_id is available
+      // Combine narrator names for multi-narrator interviews
+      const narrator = narratorCreators.map((c: DenshoCreator) => c.namepart).join(', ');
+      
+      if (narratorCreators.length > 1) {
+        console.log(`  Multi-narrator interview: ${narrator}`);
+      }
+      
+      // Fetch narrator biographical info from first narrator with oh_id
+      // (In future could fetch all narrators' bios)
       let narratorInfo: NarratorInfo | null = null;
-      if (narratorCreator?.oh_id) {
-        narratorInfo = await fetchNarratorInfo(narratorCreator.oh_id);
+      const narratorWithId = narratorCreators.find((c: DenshoCreator) => c.oh_id);
+      if (narratorWithId?.oh_id) {
+        narratorInfo = await fetchNarratorInfo(narratorWithId.oh_id);
       }
       
       // Get video URL

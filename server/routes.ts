@@ -3,7 +3,7 @@ import type { Server } from "http";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
-import { searchDensho } from "./lib/densho";
+import { searchDensho, cleanTranscriptBoilerplate } from "./lib/densho";
 import OpenAI from "openai";
 
 // Initialize OpenAI client
@@ -95,16 +95,30 @@ export async function registerRoutes(
       const extractIntervieweeLines = (transcript: string, narratorName: string, interviewerInitials?: string): string => {
         if (!transcript || !narratorName) return transcript;
         
-        const initials = getInitials(narratorName);
-        const firstName = narratorName.split(/\s+/)[0];
+        // Handle multiple narrators (e.g., "Sachiye Okamoto, Miho Shiroishi" or "Name1 - Name2")
+        const narratorSeparators = /[,\-–—]|\s+and\s+/i;
+        const narratorNames = narratorName.split(narratorSeparators)
+          .map(n => n.trim())
+          .filter(n => n.length > 0 && !n.match(/^(Interview|Segment|Part)/i));
         
-        // Build patterns that identify the interviewee's lines
-        // e.g., "MKN:", "MN:", "Mary:", or full name
-        const intervieweePatterns = [
-          ...initials.map(init => new RegExp(`^${init}:\\s*`, 'i')),
-          new RegExp(`^${firstName}:\\s*`, 'i'),
-          new RegExp(`^${narratorName}:\\s*`, 'i'),
-        ];
+        // Build patterns that identify ALL interviewees' lines
+        const intervieweePatterns: RegExp[] = [];
+        const allInitials: string[] = [];
+        const allFirstNames: string[] = [];
+        
+        for (const name of narratorNames) {
+          const initials = getInitials(name);
+          const firstName = name.split(/\s+/)[0];
+          
+          allInitials.push(...initials);
+          allFirstNames.push(firstName);
+          
+          intervieweePatterns.push(
+            ...initials.map(init => new RegExp(`^${init}:\\s*`, 'i')),
+            new RegExp(`^${firstName}:\\s*`, 'i'),
+            new RegExp(`^${name}:\\s*`, 'i')
+          );
+        }
         
         // Common interviewer patterns to identify lines to SKIP
         // Now includes dynamic interviewer initials from transcript metadata
@@ -148,9 +162,9 @@ export async function registerRoutes(
           // Check if this speaker is the interviewee
           const speaker = current.speaker;
           const isInterviewee = intervieweePatterns.some(p => p.test(speaker + ':')) ||
-                               initials.includes(speaker.toUpperCase()) ||
-                               speaker.toLowerCase() === firstName.toLowerCase() ||
-                               speaker.toLowerCase() === narratorName.toLowerCase();
+                               allInitials.includes(speaker.toUpperCase()) ||
+                               allFirstNames.some(fn => speaker.toLowerCase() === fn.toLowerCase()) ||
+                               narratorNames.some(n => speaker.toLowerCase() === n.toLowerCase());
           
           const isInterviewer = interviewerPatterns.some(p => p.test(speaker + ':'));
           
@@ -189,26 +203,59 @@ export async function registerRoutes(
         answer: string;
         questionSpeaker: string;
         answerSpeaker: string;
+        answerSpeakerFullName?: string; // Full name of the speaker (for multi-narrator interviews)
         index: number; // Original position in transcript for follow-up detection
       }
       
       const parseQuestionAnswerPairs = (transcript: string, narratorName: string, interviewerInitials?: string): QAPair[] => {
         if (!transcript || !narratorName) return [];
         
-        const initials = getInitials(narratorName);
-        const firstName = narratorName.split(/\s+/)[0];
+        // Handle multiple narrators (e.g., "Sachiye Okamoto, Miho Shiroishi" or "Name1 - Name2")
+        // Split by comma, " - ", " and ", or look for "Narrators:" in transcript
+        const narratorSeparators = /[,\-–—]|\s+and\s+/i;
+        const narratorNames = narratorName.split(narratorSeparators)
+          .map(n => n.trim())
+          .filter(n => n.length > 0 && !n.match(/^(Interview|Segment|Part)/i));
         
-        // Build patterns that identify the interviewee's lines
-        const intervieweePatterns = [
-          ...initials.map(init => new RegExp(`^${init}$`, 'i')),
-          new RegExp(`^${firstName}$`, 'i'),
-          new RegExp(`^${narratorName}$`, 'i'),
-        ];
+        // Collect initials for ALL narrators and build mapping from initials to full name
+        const allInitials: string[] = [];
+        const allFirstNames: string[] = [];
+        const intervieweePatterns: RegExp[] = [];
+        const initialsToNameMap: Record<string, string> = {};
+        
+        for (const name of narratorNames) {
+          const initials = getInitials(name);
+          const firstName = name.split(/\s+/)[0];
+          
+          allInitials.push(...initials);
+          allFirstNames.push(firstName);
+          
+          // Map each initials variant to the full name
+          initials.forEach(init => {
+            initialsToNameMap[init.toUpperCase()] = name;
+          });
+          initialsToNameMap[firstName.toUpperCase()] = name;
+          
+          intervieweePatterns.push(
+            ...initials.map(init => new RegExp(`^${init}$`, 'i')),
+            new RegExp(`^${firstName}$`, 'i'),
+            new RegExp(`^${name}$`, 'i')
+          );
+        }
+        
+        // For backwards compatibility, use the first narrator's initials
+        const initials = allInitials;
         
         // Interviewer patterns
         const interviewerPatternsList = ['I', 'Interviewer', 'Q', 'Int'];
         if (interviewerInitials) {
           interviewerPatternsList.push(interviewerInitials);
+        }
+        
+        if (narratorNames.length > 1) {
+          console.log(`    Multi-narrator interview detected: ${narratorNames.join(', ')}`);
+          console.log(`    Interviewee initials: ${allInitials.join(', ')}`);
+          console.log(`    Initials mapping: ${JSON.stringify(initialsToNameMap)}`);
         }
         
         // Split transcript into segments by speaker
@@ -288,11 +335,16 @@ export async function registerRoutes(
             const questionMatch = current.text.match(/[^.!?]*\?/g);
             if (questionMatch) {
               const question = questionMatch.join(' ').trim();
+              // Look up the full name for multi-narrator interviews
+              const fullName = initialsToNameMap[next.speaker.toUpperCase()] || undefined;
+              // Clean the answer text to remove boilerplate
+              const cleanedAnswer = cleanTranscriptBoilerplate(next.text);
               qaPairs.push({
                 question,
-                answer: next.text,
+                answer: cleanedAnswer,
                 questionSpeaker: current.speaker,
                 answerSpeaker: next.speaker,
+                answerSpeakerFullName: fullName,
                 index: qaPairs.length // Track original position for follow-up detection
               });
             }
@@ -496,7 +548,13 @@ export async function registerRoutes(
         const interviewerInitials = (s as any).interviewerInitials; // e.g., "TI" for Tom Ikeda
         const hasTranscript = transcript && transcript.length > 50;
         const narrator = s.narrator || 'Unknown';
-        const initials = getInitials(narrator);
+        
+        // Handle multiple narrators for initials display
+        const narratorSeparators = /[,\-–—]|\s+and\s+/i;
+        const narratorNames = narrator.split(narratorSeparators)
+          .map((n: string) => n.trim())
+          .filter((n: string) => n.length > 0 && !n.match(/^(Interview|Segment|Part)/i));
+        const initials = narratorNames.flatMap((name: string) => getInitials(name));
         
         // Check if we have pre-matched answers for this source (can be multiple)
         const matchedAnswers = matchedAnswersMap.get(i) || [];
@@ -652,7 +710,13 @@ ${condensedSources}`;
         const interviewerInitials = (s as any).interviewerInitials;
         const hasTranscript = transcript && transcript.length > 50;
         const narrator = s.narrator || 'Unknown';
-        const initials = getInitials(narrator);
+        
+        // Handle multiple narrators for initials display
+        const narratorSeparators = /[,\-–—]|\s+and\s+/i;
+        const narratorNames = narrator.split(narratorSeparators)
+          .map((n: string) => n.trim())
+          .filter((n: string) => n.length > 0 && !n.match(/^(Interview|Segment|Part)/i));
+        const initials = narratorNames.flatMap((name: string) => getInitials(name));
         const narratorInfo = (s as any).narratorInfo;
         
         // Extract only the interviewee's lines for quoting
@@ -786,7 +850,8 @@ You might try asking about specific aspects like:
       const cleanInterviewerQuestions = (quote: string): string => {
         if (!quote) return quote;
         
-        let cleaned = quote;
+        // First, clean up any transcript boilerplate (segment markers, copyright notices)
+        let cleaned = cleanTranscriptBoilerplate(quote);
         
         // Pattern 1: Remove questions at the start (ends with ?)
         // e.g., "What were your feelings about leaving camp? Happy, adventurous..."
