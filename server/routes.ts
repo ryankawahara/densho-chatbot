@@ -934,6 +934,45 @@ You might try asking about specific aspects like:
       const relevanceExplanationsMap = new Map<number, string[]>(); // Map original source index to array of relevance explanations
       const narratorSummariesMap = new Map<number, string>(); // Map original source index to narrator summary
       
+      // Helper to deduplicate quotes - keeps only the longer version when one quote contains another
+      const deduplicateQuotes = (quotes: string[]): string[] => {
+        if (quotes.length <= 1) return quotes;
+        
+        const result: string[] = [];
+        const normalizedQuotes = quotes.map(q => q.toLowerCase().replace(/\s+/g, ' ').trim());
+        
+        for (let i = 0; i < quotes.length; i++) {
+          let isSubset = false;
+          const norm1 = normalizedQuotes[i];
+          
+          for (let j = 0; j < quotes.length; j++) {
+            if (i === j) continue;
+            const norm2 = normalizedQuotes[j];
+            
+            // Check if quote i is contained in quote j (making j the longer/better version)
+            // Use first 50 chars to handle minor differences in truncation
+            const snippet1 = norm1.substring(0, 50);
+            const snippet2 = norm2.substring(0, 50);
+            
+            if (norm2.includes(snippet1) && quotes[j].length > quotes[i].length) {
+              isSubset = true;
+              break;
+            }
+            // Also check if they start the same way (same quote, different lengths)
+            if (snippet1 === snippet2 && quotes[j].length > quotes[i].length) {
+              isSubset = true;
+              break;
+            }
+          }
+          
+          if (!isSubset) {
+            result.push(quotes[i]);
+          }
+        }
+        
+        return result;
+      };
+      
       // Helper to check if an answer is substantive enough to display as a quote
       const isSubstantiveAnswer = (answer: string): boolean => {
         if (!answer) return false;
@@ -1098,13 +1137,23 @@ You might try asking about specific aspects like:
               console.log(`  Quote ${i}.${nextMatchIdx + 1} filled from matched Q&A`);
             }
           }
-          extractedQuotesMap.set(originalIdx, quotesForSource);
-          console.log(`  Source ${i} total quotes: ${quotesForSource.length}`);
+          // Deduplicate - keep only longer version when quotes overlap
+          const dedupedQuotes = deduplicateQuotes(quotesForSource);
+          if (dedupedQuotes.length < quotesForSource.length) {
+            console.log(`  Source ${i}: Deduplicated ${quotesForSource.length} -> ${dedupedQuotes.length} quotes`);
+          }
+          extractedQuotesMap.set(originalIdx, dedupedQuotes);
+          console.log(`  Source ${i} total quotes: ${dedupedQuotes.length}`);
         } else if (matchedAnswers.length > 0 && originalIdx !== -1) {
           // No valid AI quotes - use matched answers directly as quotes
           const matchedQuotesFromAnswers = matchedAnswers.map(m => m.answer);
-          extractedQuotesMap.set(originalIdx, matchedQuotesFromAnswers);
-          console.log(`  Source ${i}: Using ${matchedQuotesFromAnswers.length} quotes from matched Q&A (AI quotes rejected/missing)`);
+          // Deduplicate - keep only longer version when quotes overlap
+          const dedupedQuotes = deduplicateQuotes(matchedQuotesFromAnswers);
+          if (dedupedQuotes.length < matchedQuotesFromAnswers.length) {
+            console.log(`  Source ${i}: Deduplicated ${matchedQuotesFromAnswers.length} -> ${dedupedQuotes.length} quotes`);
+          }
+          extractedQuotesMap.set(originalIdx, dedupedQuotes);
+          console.log(`  Source ${i}: Using ${dedupedQuotes.length} quotes from matched Q&A (AI quotes rejected/missing)`);
         }
         
         // Extract PRIMARY relevance: [SOURCE X RELEVANCE]
@@ -1188,11 +1237,11 @@ You might try asking about specific aspects like:
       // If no structured context found, strip out the structured parts and use the rest
       if (!contextMessage) {
         let cleanedResponse = aiResponse
-          // Standard format [SOURCE X ...]
-          .replace(/\[SOURCE \d+ QUOTE\]:\s*"[^"]*"/gi, '')
-          .replace(/\[SOURCE \d+ QUOTE\]:\s*NONE/gi, '')
-          .replace(/\[SOURCE \d+ RELEVANCE\]:[^\[\n]*/gi, '')
-          .replace(/\[SOURCE \d+ NARRATOR\]:[^\[\n]*/gi, '')
+          // Standard format [SOURCE X ...] including numbered variants like [SOURCE 1 QUOTE 2]
+          .replace(/\[SOURCE \d+ QUOTE(?: \d+)?\]:\s*"[^"]*"/gi, '')
+          .replace(/\[SOURCE \d+ QUOTE(?: \d+)?\]:\s*NONE/gi, '')
+          .replace(/\[SOURCE \d+ RELEVANCE(?: \d+)?\]:[^\[\n]*/gi, '')
+          .replace(/\[SOURCE \d+ NARRATOR(?: \d+)?\]:[^\[\n]*/gi, '')
           // Simple format [QUOTE], [RELEVANCE], [NARRATOR]
           .replace(/\[QUOTE\]:\s*"[^"]*"/gi, '')
           .replace(/\[QUOTE\]:\s*NONE/gi, '')
@@ -1214,18 +1263,21 @@ You might try asking about specific aspects like:
       
       // Extra safety: ensure no structured patterns remain in display message
       displayMessage = displayMessage
-        // Standard format [SOURCE X ...] including numbered quotes like [SOURCE 1 QUOTE 2]
-        .replace(/\[SOURCE \d+ QUOTE(?: \d+)?\]:\s*"[^"]*"/gi, '')
+        // Standard format [SOURCE X ...] including numbered variants like [SOURCE 1 QUOTE 2], [SOURCE 1 NARRATOR 2]
+        // Also handle quotes with trailing narrator attribution like: "quote" - George Maeda
+        .replace(/\[SOURCE \d+ QUOTE(?: \d+)?\]:\s*"[^"]*"(?:\s*-\s*[A-Z][a-zA-Z\s.]+)?/gi, '')
         .replace(/\[SOURCE \d+ QUOTE(?: \d+)?\]:\s*NONE/gi, '')
         .replace(/\[SOURCE \d+ RELEVANCE(?: \d+)?\]:[^\[\n]*/gi, '')
-        .replace(/\[SOURCE \d+ NARRATOR\]:[^\[\n]*/gi, '')
+        .replace(/\[SOURCE \d+ NARRATOR(?: \d+)?\]:[^\[\n]*/gi, '')
         // Simple format [QUOTE], [RELEVANCE], [NARRATOR]
-        .replace(/\[QUOTE\]:\s*"[^"]*"/gi, '')
+        .replace(/\[QUOTE\]:\s*"[^"]*"(?:\s*-\s*[A-Z][a-zA-Z\s.]+)?/gi, '')
         .replace(/\[QUOTE\]:\s*NONE/gi, '')
         .replace(/\[RELEVANCE\]:[^\[\n]*/gi, '')
         .replace(/\[NARRATOR\]:[^\[\n]*/gi, '')
         .replace(/\[ANSWER\]:\s*/gi, '')
         .replace(/\[CONTEXT\]:\s*/gi, '')
+        // Clean up standalone narrator attributions (lines like "- George Maeda")
+        .replace(/^\s*-\s*[A-Z][a-zA-Z\s.]+\s*$/gm, '')
         .replace(/\n{3,}/g, '\n\n')  // Clean up extra newlines
         .trim();
 
@@ -1239,9 +1291,37 @@ You might try asking about specific aspects like:
         const narratorInfo = (s as any).narratorInfo;
         const quotes = extractedQuotesMap.get(idx) || [];
         const explanations = relevanceExplanationsMap.get(idx) || [];
-        const matchedQuestions = matchedQuestionsMap.get(idx) || [];
-        const matchedFullAnswers = matchedFullAnswersMap.get(idx) || [];
-        const matchedSpeakers = matchedSpeakersMap.get(idx) || [];
+        const rawMatchedQuestions = matchedQuestionsMap.get(idx) || [];
+        const rawMatchedFullAnswers = matchedFullAnswersMap.get(idx) || [];
+        const rawMatchedSpeakers = matchedSpeakersMap.get(idx) || [];
+        
+        // Align questions/answers/speakers with the actual quotes
+        // Each quote may come from AI extraction OR Q&A matching - we need to find the right question
+        const alignedQuestions: string[] = [];
+        const alignedFullAnswers: string[] = [];
+        const alignedSpeakers: string[] = [];
+        
+        for (const quote of quotes) {
+          // Try to find the matching Q&A pair for this quote by checking if quote is contained in answer
+          let foundMatch = false;
+          for (let i = 0; i < rawMatchedFullAnswers.length; i++) {
+            // Check if quote is a substring of the full answer OR vice versa (handles truncation)
+            const fullAnswer = rawMatchedFullAnswers[i];
+            if (fullAnswer && (fullAnswer.includes(quote.substring(0, 50)) || quote.includes(fullAnswer.substring(0, 50)))) {
+              alignedQuestions.push(rawMatchedQuestions[i] || '');
+              alignedFullAnswers.push(fullAnswer);
+              alignedSpeakers.push(rawMatchedSpeakers[i] || '');
+              foundMatch = true;
+              break;
+            }
+          }
+          // If no match found, use empty values
+          if (!foundMatch) {
+            alignedQuestions.push('');
+            alignedFullAnswers.push('');
+            alignedSpeakers.push('');
+          }
+        }
         
         // For multi-narrator interviews, get all narrator bios from the source
         // (these are fetched in densho.ts when enriching results)
@@ -1259,7 +1339,7 @@ You might try asking about specific aspects like:
         if (isMultiNarrator) {
           console.log(`  ** Multi-narrator interview detected: ${source.narrator}`);
           console.log(`    Bios available: ${allNarratorBios.map((b: any) => b.name).join(', ')}`);
-          console.log(`    Speakers for quotes: ${matchedSpeakers.join(', ')}`);
+          console.log(`    Speakers for quotes: ${alignedSpeakers.join(', ')}`);
         }
         
         return {
@@ -1270,12 +1350,12 @@ You might try asking about specific aspects like:
           // Support multiple quotes - join them with separator for backwards compatibility
           // Also keep first quote in extractedQuote for backwards compatibility
           extractedQuote: quotes.length > 0 ? quotes[0] : null,
-          extractedQuotes: quotes.length > 0 ? quotes : null, // NEW: array of all quotes
-          matchedFullAnswers: matchedFullAnswers.length > 0 ? matchedFullAnswers : null, // Full answers for "see more"
+          extractedQuotes: quotes.length > 0 ? quotes : null, // Array of all quotes
+          matchedFullAnswers: quotes.length > 0 ? alignedFullAnswers : null, // Full answers aligned with quotes (same length)
           relevanceExplanation: explanations.length > 0 ? explanations[0] : null,
-          relevanceExplanations: explanations.length > 0 ? explanations : null, // NEW: array of all explanations
-          matchedQuestions: matchedQuestions.length > 0 ? matchedQuestions : null, // NEW: interviewer questions that matched
-          quoteSpeakers: matchedSpeakers.filter(s => s).length > 0 ? matchedSpeakers : null, // Speaker names for each quote
+          relevanceExplanations: explanations.length > 0 ? explanations : null, // Array of all explanations
+          matchedQuestions: quotes.length > 0 ? alignedQuestions : null, // Questions aligned with quotes (same length, may have empty strings)
+          quoteSpeakers: quotes.length > 0 ? alignedSpeakers : null, // Speakers aligned with quotes (same length)
           narratorBio: narratorInfo?.bio || null,
           allNarratorBios: allNarratorBios, // Array of {name, bio} for multi-narrator interviews
           narratorSummary: narratorSummariesMap.get(idx) || null
@@ -1296,6 +1376,7 @@ You might try asking about specific aspects like:
           narrator: s.narrator,
           narratorBio,
           narratorSummary,
+          narratorImgUrl: s.narratorInfo?.imgUrl, // Narrator profile photo for fallback
           allNarratorBios, // Array of {name, bio} for multi-narrator interviews
           videoUrl: s.videoUrl,
           duration: s.duration,

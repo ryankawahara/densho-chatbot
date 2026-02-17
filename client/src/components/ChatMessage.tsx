@@ -12,6 +12,7 @@ interface Source {
   narrator?: string;
   narratorBio?: string | null; // Raw bio from API
   narratorSummary?: string | null; // AI-generated brief intro about the narrator
+  narratorImgUrl?: string | null; // Narrator profile photo (fallback for thumbnail)
   allNarratorBios?: Array<{name: string; bio: string}> | null; // For multi-narrator interviews
   videoUrl?: string;
   duration?: string;
@@ -42,28 +43,9 @@ interface ChatMessageProps {
   sources?: Source[];
 }
 
-function VideoEmbed({ videoUrl, title, narrator }: { videoUrl: string; title: string; narrator?: string }) {
-  const [isPlaying, setIsPlaying] = useState(false);
-
-  if (!isPlaying) {
-    return (
-      <button
-        onClick={() => setIsPlaying(true)}
-        className="w-full aspect-video bg-slate-900 rounded-lg flex flex-col items-center justify-center gap-3 hover:bg-slate-800 transition-colors group cursor-pointer"
-      >
-        <div className="w-16 h-16 rounded-full bg-white/10 flex items-center justify-center group-hover:bg-white/20 transition-colors">
-          <Play className="w-8 h-8 text-white ml-1" />
-        </div>
-        <div className="text-center px-4">
-          <p className="text-white/90 text-sm font-medium">{title}</p>
-          {narrator && (
-            <p className="text-white/60 text-xs mt-1">Interview with {narrator}</p>
-          )}
-        </div>
-      </button>
-    );
-  }
-
+function VideoEmbed({ videoUrl }: { videoUrl: string; title?: string; narrator?: string }) {
+  // Video plays immediately when this component is shown
+  // The "click to play" interaction is handled by the parent card's thumbnail
   return (
     <video
       src={videoUrl}
@@ -92,7 +74,9 @@ function QuoteItem({
   speakerName?: string; // For multi-narrator interviews
   isFirst: boolean;
 }) {
-  const [showQuestion, setShowQuestion] = useState(false);
+  // For short quotes (under 150 chars), auto-show the question since context is important
+  const isShortQuote = quote.length < 150;
+  const [showQuestion, setShowQuestion] = useState(isShortQuote);
   const [showFullAnswer, setShowFullAnswer] = useState(false);
   
   // Check if full answer has more content than the displayed quote
@@ -106,6 +90,15 @@ function QuoteItem({
         {speakerName && (
           <p className="text-xs font-semibold text-accent/80 mb-1">{speakerName}:</p>
         )}
+        
+        {/* For short quotes, show the question prominently BEFORE the quote */}
+        {isShortQuote && interviewerQuestion && (
+          <p className="text-xs text-muted-foreground/80 mb-2 pl-2 border-l-2 border-accent/30">
+            <span className="font-medium text-accent/70">Q:</span>{" "}
+            <span className="italic">"{interviewerQuestion}"</span>
+          </p>
+        )}
+        
         <AnimatePresence mode="wait">
           {showFullAnswer && fullAnswer ? (
             <motion.blockquote
@@ -143,8 +136,8 @@ function QuoteItem({
             </button>
           )}
           
-          {/* Expandable interviewer question */}
-          {interviewerQuestion && (
+          {/* Expandable interviewer question - only show toggle for longer quotes */}
+          {!isShortQuote && interviewerQuestion && (
             <button
               onClick={() => setShowQuestion(!showQuestion)}
               className="inline-flex items-center gap-1 text-xs text-accent/70 hover:text-accent transition-colors"
@@ -155,9 +148,9 @@ function QuoteItem({
           )}
         </div>
         
-        {/* Interviewer question expansion */}
+        {/* Interviewer question expansion - only for longer quotes that weren't auto-shown */}
         <AnimatePresence>
-          {showQuestion && interviewerQuestion && (
+          {!isShortQuote && showQuestion && interviewerQuestion && (
             <motion.p
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: "auto" }}
@@ -181,13 +174,25 @@ function QuoteItem({
   );
 }
 
+// Helper to check if a URL is a valid image (not just a directory)
+const isValidImageUrl = (url?: string | null): boolean => {
+  if (!url) return false;
+  // Check if URL ends with common image extensions or has a filename (not just a trailing slash)
+  const hasExtension = /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(url);
+  const hasFilename = !url.endsWith('/') && url.split('/').pop()?.includes('.');
+  return hasExtension || hasFilename;
+};
+
 // Featured card for sources - shows quote + thumbnail/video together
 function TranscriptCard({ source }: { source: Source }) {
   const [showVideo, setShowVideo] = useState(false);
   const [showRelevance, setShowRelevance] = useState(false);
   const [showFullBio, setShowFullBio] = useState(false);
   const hasVideo = !!source.videoUrl;
-  const hasThumbnail = !!source.thumbnailUrl;
+  // Use thumbnail if valid, fall back to narrator profile photo
+  const validThumbnail = isValidImageUrl(source.thumbnailUrl) ? source.thumbnailUrl : null;
+  const displayImage = validThumbnail || source.narratorImgUrl;
+  const hasImage = !!displayImage;
   // Use extractedQuotes array if available, otherwise fall back to single extractedQuote
   const quotes = source.extractedQuotes || (source.extractedQuote ? [source.extractedQuote] : []);
   const relevanceExplanations = source.relevanceExplanations || (source.relevanceExplanation ? [source.relevanceExplanation] : []);
@@ -353,12 +358,21 @@ function TranscriptCard({ source }: { source: Source }) {
               className="relative aspect-video bg-slate-900 cursor-pointer group"
               onClick={() => hasVideo && setShowVideo(true)}
             >
-              {hasThumbnail && (
+              {hasImage ? (
                 <img 
-                  src={source.thumbnailUrl} 
+                  src={displayImage} 
                   alt={source.narrator || source.title}
-                  className="w-full h-full object-cover"
+                  className={cn(
+                    "w-full h-full",
+                    // Use object-contain for profile photos (fallback), object-cover for video thumbnails
+                    source.thumbnailUrl ? "object-cover" : "object-contain bg-slate-800"
+                  )}
                 />
+              ) : (
+                // Placeholder when no image available
+                <div className="w-full h-full flex items-center justify-center bg-slate-800">
+                  <UserCircle className="w-16 h-16 text-slate-500" />
+                </div>
               )}
               {hasVideo && (
                 <div className="absolute bottom-2 left-2 w-10 h-10 rounded-full bg-accent shadow-lg flex items-center justify-center group-hover:scale-110 transition-transform cursor-pointer">
@@ -414,7 +428,10 @@ function TranscriptCard({ source }: { source: Source }) {
 function SourceCard({ source }: { source: Source }) {
   const [showVideo, setShowVideo] = useState(false);
   const hasVideo = !!source.videoUrl;
-  const hasThumbnail = !!source.thumbnailUrl;
+  // Use thumbnail if valid, fall back to narrator profile photo
+  const validThumbnail = isValidImageUrl(source.thumbnailUrl) ? source.thumbnailUrl : null;
+  const displayImage = validThumbnail || source.narratorImgUrl;
+  const hasImage = !!displayImage;
 
   return (
     <div className="rounded-lg border border-border bg-secondary/20 overflow-hidden">
@@ -430,17 +447,24 @@ function SourceCard({ source }: { source: Source }) {
       )}
 
       {/* Thumbnail Preview (when not playing) */}
-      {!showVideo && (hasThumbnail || hasVideo) && (
+      {!showVideo && (hasImage || hasVideo) && (
         <div 
           className="relative aspect-video bg-slate-900 cursor-pointer group"
           onClick={() => hasVideo && setShowVideo(true)}
         >
-          {hasThumbnail && (
+          {hasImage ? (
             <img 
-              src={source.thumbnailUrl} 
+              src={displayImage} 
               alt={source.title}
-              className="w-full h-full object-cover"
+              className={cn(
+                "w-full h-full",
+                source.thumbnailUrl ? "object-cover" : "object-contain bg-slate-800"
+              )}
             />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center bg-slate-800">
+              <UserCircle className="w-12 h-12 text-slate-500" />
+            </div>
           )}
           {hasVideo && (
             <div className="absolute bottom-2 left-2 w-10 h-10 rounded-full bg-white/90 flex items-center justify-center group-hover:scale-110 transition-transform">
@@ -492,11 +516,28 @@ export function ChatMessage({ role, content, sources }: ChatMessageProps) {
   const isUser = role === "user";
   const hasSources = sources && sources.length > 0;
   
-  // Featured: ONLY sources that have an extracted quote (quote + video shown together)
-  const featuredSources = sources?.filter(s => s.extractedQuote) || [];
+  // Dynamic relevance threshold based on number of quotes from the source
+  // Sources with fewer quotes get a lower bar since they might have one great answer
+  const getRelevanceThreshold = (source: Source): number => {
+    const quoteCount = source.extractedQuotes?.length || (source.extractedQuote ? 1 : 0);
+    if (quoteCount <= 1) return 6;  // Single quotes get more leniency
+    if (quoteCount <= 2) return 7;  // 2 quotes = standard threshold
+    return 8;  // 3+ quotes should have high overall relevance
+  };
   
-  // Other: sources without quotes go to "More Related Clips"
-  const otherSources = sources?.filter(s => !s.extractedQuote) || [];
+  // Featured: Sources that have an extracted quote AND meet their dynamic threshold
+  const featuredSources = sources?.filter(s => {
+    if (!s.extractedQuote) return false;
+    const threshold = getRelevanceThreshold(s);
+    return (s.relevanceScore ?? 0) >= threshold;
+  }) || [];
+  
+  // More Related: Sources that don't meet the featured criteria
+  const moreRelatedSources = sources?.filter(s => {
+    if (!s.extractedQuote) return true;  // No quote = more related
+    const threshold = getRelevanceThreshold(s);
+    return (s.relevanceScore ?? 0) < threshold;
+  }) || [];
 
   return (
     <motion.div 
@@ -548,8 +589,8 @@ export function ChatMessage({ role, content, sources }: ChatMessageProps) {
           </motion.div>
         )}
 
-        {/* Empty state - when we have sources but no quotes were extracted */}
-        {featuredSources.length === 0 && otherSources.length > 0 && (
+        {/* Empty state - when we have featured sources but also have lower-relevance ones */}
+        {featuredSources.length === 0 && moreRelatedSources.length > 0 && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -557,14 +598,14 @@ export function ChatMessage({ role, content, sources }: ChatMessageProps) {
             className="mb-4 p-4 rounded-lg bg-amber-50 border border-amber-200"
           >
             <p className="text-sm text-amber-800">
-              I found {otherSources.length} related interview{otherSources.length > 1 ? 's' : ''}, but couldn't find quotes that directly answer your question. 
+              I found {moreRelatedSources.length} related interview{moreRelatedSources.length > 1 ? 's' : ''}, but couldn't find quotes that directly answer your question. 
               Browse the clips below or try rephrasing your question.
             </p>
           </motion.div>
         )}
 
-        {/* Other sources - smaller cards at bottom */}
-        {otherSources.length > 0 && (
+        {/* More Related Clips - lower relevance sources at bottom */}
+        {moreRelatedSources.length > 0 && (
           <motion.div 
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -575,8 +616,8 @@ export function ChatMessage({ role, content, sources }: ChatMessageProps) {
               <Play className="w-3 h-3" /> More Related Clips
             </h4>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {otherSources.map((source, idx) => (
-                <SourceCard key={`other-${idx}`} source={source} />
+              {moreRelatedSources.map((source, idx) => (
+                <SourceCard key={`related-${idx}`} source={source} />
               ))}
             </div>
           </motion.div>
